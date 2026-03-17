@@ -1,0 +1,8 @@
+{
+  "collection_name": "rag-llamaindex",
+  "dataset_name": "msmarco",
+  "num_samples": 100,
+  "rag_base_url": "http://localhost:8001",
+  "clear_existing": true,
+  "parallel_workers": 1
+}

@@ -1,12 +1,16 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
 from fastembed import LateInteractionTextEmbedding, SparseTextEmbedding
-from fastembed.rerank.cross_encoder import TextCrossEncoder
 from llama_index.core import Settings as LlamaSettings
+from app.embeddings import VLLMEmbedding
 from llama_index.core import StorageContext, VectorStoreIndex
 from llama_index.core.node_parser import SentenceSplitter
 from llama_index.core.schema import Document as LlamaDocument
 from llama_index.core.schema import TextNode
-from llama_index.embeddings.ollama import OllamaEmbedding
-from llama_index.llms.ollama import Ollama
+from llama_index.embeddings.openai import OpenAIEmbedding
+from llama_index.llms.openai import OpenAI
 from llama_index.vector_stores.qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
@@ -34,14 +38,17 @@ class IndexService:
         self._init_fastembed()
 
     def _init_llama_index(self) -> None:
-        self.embed_model = OllamaEmbedding(
-            model_name=self.settings.ollama_embed_model,
-            base_url=self.settings.ollama_base_url,
+        # Embedding model usando vLLM con clase personalizada
+        self.embed_model = VLLMEmbedding(
+            api_base=self.settings.embed_url,
+            model=self.settings.embed_model,
         )
 
-        self.llm = Ollama(
-            model=self.settings.ollama_llm_model,
-            base_url=self.settings.ollama_base_url,
+        # LLM model usando vLLM con API compatible OpenAI
+        self.llm = OpenAI(
+            model=self.settings.vllm_main_model,
+            api_base=self.settings.vllm_main_url,
+            api_key="dummy",  # vLLM no requiere API key real
         )
 
         LlamaSettings.embed_model = self.embed_model
@@ -62,13 +69,27 @@ class IndexService:
         self.collection_name = self.settings.qdrant_collection
 
     def _init_fastembed(self) -> None:
-        self.sparse_model = SparseTextEmbedding(model_name="Qdrant/bm25")
+        import os
+        cache_dir = os.getenv("FASTEMBED_CACHE_PATH", "/tmp/fastembed_cache")
+
+        self.sparse_model = SparseTextEmbedding(
+            model_name="Qdrant/bm25",
+            cache_dir=cache_dir,
+            providers=["CPUExecutionProvider"]  # BM25 sparse es ligero, no necesita GPU
+        )
         self.colbert_model = LateInteractionTextEmbedding(
-            model_name="answerdotai/answerai-colbert-small-v1"
+            model_name="answerdotai/answerai-colbert-small-v1",
+            cuda=False,  # Sin GPU en este container; usar docker-compose.colbert.yml para GPU
+            cache_dir=cache_dir,
+            providers=["CPUExecutionProvider"]
         )
-        self.reranker = TextCrossEncoder(
-            model_name="jinaai/jina-reranker-v2-base-multilingual"
-        )
+        # Cliente HTTP para reranker vLLM
+        self._reranker_client = httpx.Client(timeout=120.0)
+
+        # ThreadPoolExecutor para operaciones CPU/GPU bound (BM25, ColBERT)
+        # Pool grande para manejar muchos documentos concurrentemente
+        # FastAPI con asyncio + este pool = alta concurrencia sin múltiples workers
+        self._executor = ThreadPoolExecutor(max_workers=32)
 
     def ensure_collection(self) -> None:
         collections = self.qdrant_client.get_collections().collections
@@ -124,7 +145,17 @@ class IndexService:
         return await self.embed_model.aget_text_embedding(text)
 
     async def get_dense_embeddings(self, texts: list[str]) -> list[list[float]]:
-        return await self.embed_model.aget_text_embedding_batch(texts)
+        # Procesar en lotes para evitar ReadError con requests grandes
+        # Si vLLM es rápido, podemos usar lotes más grandes
+        batch_size = 50
+        all_embeddings = []
+
+        for i in range(0, len(texts), batch_size):
+            batch = texts[i:i + batch_size]
+            batch_embeddings = await self.embed_model._aget_text_embeddings(batch)
+            all_embeddings.extend(batch_embeddings)
+
+        return all_embeddings
 
     def get_sparse_embedding(self, text: str) -> SparseVector:
         embeddings = list(self.sparse_model.embed([text]))
@@ -159,9 +190,20 @@ class IndexService:
     ) -> None:
         texts = [node.text for node in nodes]
 
-        dense_embeddings = await self.get_dense_embeddings(texts)
-        sparse_embeddings = self.get_sparse_embeddings(texts)
-        colbert_embeddings = self.get_colbert_embeddings(texts)
+        # Ejecutar las 3 operaciones de embeddings EN PARALELO
+        # BM25 y ColBERT son SYNC, pero usando run_in_executor no bloquean el event loop
+        dense_task = self.get_dense_embeddings(texts)
+        sparse_task = asyncio.get_event_loop().run_in_executor(
+            self._executor, self.get_sparse_embeddings, texts
+        )
+        colbert_task = asyncio.get_event_loop().run_in_executor(
+            self._executor, self.get_colbert_embeddings, texts
+        )
+
+        # Esperar a que las 3 terminen en paralelo
+        dense_embeddings, sparse_embeddings, colbert_embeddings = await asyncio.gather(
+            dense_task, sparse_task, colbert_task
+        )
 
         points = [
             PointStruct(
@@ -264,20 +306,73 @@ class IndexService:
             "bm25": bm25_results,
         }
 
+    def _format_for_qwen_reranker(
+        self,
+        query: str,
+        documents: list[str],
+        instruction: str = "Given a query, retrieve relevant passages that answer the query"
+    ) -> tuple[str, list[str]]:
+        """
+        Formatea query y documentos para Qwen3-Reranker
+
+        Args:
+            query: La consulta del usuario
+            documents: Lista de contenidos de documentos
+            instruction: Instrucción para el reranker
+
+        Returns:
+            (formatted_query, formatted_documents)
+        """
+        prefix = (
+            '<|im_start|>system\n'
+            'Judge whether the Document meets the requirements based on the Query and the Instruct provided. '
+            'Note that the answer can only be "yes" or "no".<|im_end|>\n'
+            '<|im_start|>user\n'
+        )
+        suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+
+        formatted_query = f"{prefix}<Instruct>: {instruction}\n<Query>: {query}\n"
+        formatted_docs = [f"<Document>: {doc}{suffix}" for doc in documents]
+
+        return formatted_query, formatted_docs
+
     def rerank(
         self, query: str, results: list[dict], top_k: int | None = None
     ) -> list[dict]:
         if not results:
             return []
 
-        documents = [r["content"] for r in results]
-        scores = list(self.reranker.rerank(query, documents))
+        # Extraer contenidos y formatear para Qwen3-Reranker
+        documents = [r['content'] for r in results]
+        formatted_query, formatted_documents = self._format_for_qwen_reranker(query, documents)
 
-        for i, result in enumerate(results):
-            result["rerank_score"] = float(scores[i])
-            result["original_score"] = result["score"]
+        # Llamar al endpoint de reranking de vLLM
+        response = self._reranker_client.post(
+            f"{self.settings.reranker_url}/rerank",
+            json={
+                "model": self.settings.reranker_model,
+                "query": formatted_query,
+                "documents": formatted_documents,
+                "top_n": top_k if top_k else len(results),
+                "return_documents": True,
+            },
+        )
+        response.raise_for_status()
+        rerank_response = response.json()
 
-        reranked = sorted(results, key=lambda x: x["rerank_score"], reverse=True)
+        # Mapear scores de vuelta a los resultados
+        for rerank_result in rerank_response.get("results", []):
+            idx = rerank_result["index"]
+            if idx < len(results):
+                results[idx]["rerank_score"] = float(rerank_result["relevance_score"])
+                results[idx]["original_score"] = results[idx]["score"]
+
+        # Ordenar por rerank_score
+        reranked = sorted(
+            [r for r in results if "rerank_score" in r],
+            key=lambda x: x["rerank_score"],
+            reverse=True
+        )
 
         if top_k:
             reranked = reranked[:top_k]

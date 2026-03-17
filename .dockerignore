@@ -1,0 +1,88 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Cache directories
+.cache/
+*.cache/
+.pytest_cache/
+.ruff_cache/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Git
+.git/
+.gitignore
+
+# Docker
+.dockerignore
+Dockerfile
+docker-compose*.yml
+.docker/
+
+# Data and models (IMPORTANTE - estos son los grandes)
+*.onnx
+*.bin
+*.safetensors
+*.msgpack
+*.h5
+*.pkl
+*.pth
+*.pt
+
+# Datasets
+datasets/
+data/
+*.parquet
+*.arrow
+*.feather
+
+# Logs
+*.log
+logs/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# Tests
+.coverage
+htmlcov/
+.tox/
+tests/
+
+# Documentation
+docs/
+*.md
+README*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temporal
+tmp/
+temp/
+*.tmp
+
+# Environment files (no necesarios en build)
+.env
+.env.*
+
+# Evaluation outputs
+evaluation/
+indexing/

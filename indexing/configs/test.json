@@ -1,0 +1,8 @@
+{
+  "collection_name": "rag-test-5docs",
+  "dataset_name": "msmarco",
+  "num_samples": 5,
+  "rag_base_url": "http://localhost:8001",
+  "clear_existing": true,
+  "parallel_workers": 5
+}

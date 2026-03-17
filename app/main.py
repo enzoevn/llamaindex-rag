@@ -4,8 +4,8 @@ from app.routers import chat, documents
 
 app = FastAPI(
     title="LlamaIndex RAG",
-    description="RAG API using LlamaIndex with Ollama and Qdrant",
-    version="0.1.0",
+    description="RAG API using LlamaIndex with vLLM and Qdrant",
+    version="0.2.0",
 )
 
 app.include_router(documents.router)

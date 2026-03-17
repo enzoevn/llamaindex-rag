@@ -11,6 +11,7 @@ from app.schemas.chat import (
     ParallelColbertRequest,
     ParallelColbertResponse,
     ParallelRequest,
+    ParallelSynthesisResponse,
     RerankChatResponse,
     RerankRequest,
 )
@@ -106,5 +107,24 @@ async def chat_parallel_colbert(
             num_chunks=request.num_chunks,
         )
         return ParallelColbertResponse(**result)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+@router.post("/parallel-synthesis", response_model=ParallelSynthesisResponse)
+async def chat_parallel_synthesis(
+    request: ParallelRequest,
+    rag: Annotated[RAGService, Depends(get_rag_service)],
+) -> ParallelSynthesisResponse:
+    try:
+        result = await rag.query_parallel_synthesis(
+            request.question,
+            top_k=request.top_k,
+            final_k=request.final_k,
+            num_chunks=request.num_chunks,
+            min_score=request.min_score,
+            prompt_profile=request.prompt_profile,
+        )
+        return ParallelSynthesisResponse(**result)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e

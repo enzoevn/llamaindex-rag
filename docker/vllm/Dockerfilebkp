@@ -1,0 +1,30 @@
+# Partimos de la imagen oficial de vLLM
+FROM vllm/vllm-openai:latest
+
+# Necesitamos ser root temporalmente para crear el usuario
+USER root
+
+# 1. Creamos el grupo y usuario (IGUAL QUE EN OLLAMA/QDRANT)
+RUN groupadd -g 987 docker && \
+    useradd -u 10004 -g 987 -m -s /bin/bash eviacava
+
+# 2. Preparamos los directorios de caché
+# Importante: Como cambiamos de usuario, ya no usará /root/.cache,
+# sino /home/enzo.viacava/.cache. Debemos crearlo y darle permisos.
+RUN mkdir -p /home/enzo.viacava/.cache/huggingface && \
+    chown -R 10004:987 /home/eviacava
+
+# Dar permisos de escritura a flashinfer para el usuario no-root
+RUN mkdir -p /usr/local/lib/python3.12/dist-packages/flashinfer/data/csrc/nv_internal/tensorrt_llm/cutlass_instantiations && \
+    chmod -R 777 /usr/local/lib/python3.12/dist-packages/flashinfer/data/
+
+# 3. Ajustamos variables de entorno para que Python sepa dónde está el HOME
+ENV HOME=/home/eviacava
+ENV HF_HOME=/home/eviacava/.cache/huggingface
+
+# 4. Cambiamos al usuario
+USER eviacava
+WORKDIR /home/eviacava
+
+# El entrypoint original de vLLM funciona bien, no hace falta cambiarlo.
+# Los comandos del docker-compose se encargarán de arrancar el servidor.

@@ -1,0 +1,210 @@
+services:
+  # ===========================================================================
+  # 1. vLLM GENERACIÓN - Qwen3.5-397B (GPUs 0-7, tp=8)
+  # ===========================================================================
+  vllm:
+    build:
+      context: ./docker/vllm
+    image: vllm-custom-enzo
+    container_name: rag-vllm
+    restart: unless-stopped
+    ipc: host
+    ports:
+      - "8080:8080"
+    volumes:
+      - /raid/eviacava/.cache:/home/eviacava/.cache
+      - /raid/eviacava/.local:/home/eviacava/.local
+    tmpfs:
+      - /tmp:size=20G,exec
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN}
+      - CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
+      - VLLM_WORKER_MULTIPROC_METHOD=fork
+      - FLASHINFER_CACHE_DIR=/home/eviacava/.cache/flashinfer
+      - TRITON_CACHE_DIR=/home/eviacava/.cache/triton
+    command: >
+      --model Qwen/Qwen3.5-397B-A17B-FP8
+      --host 0.0.0.0
+      --port 8080
+      --max-model-len 180224
+      --enable-prefix-caching
+      --tensor-parallel-size 8
+      --language-model-only
+      --reasoning-parser deepseek_r1
+      --gpu-memory-utilization 0.70
+      --enable-auto-tool-choice
+      --tool-call-parser qwen3_xml
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['0', '1', '2', '3', '4', '5', '6', '7']
+              capabilities: [gpu]
+    networks:
+      - rag-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # ===========================================================================
+  # 2. RERANKER (GPU 4 - comparte con vLLM al 10%)
+  # ===========================================================================
+  reranker:
+    build:
+      context: ./docker/vllm
+    image: vllm-custom-enzo
+    container_name: rag-reranker
+    restart: unless-stopped
+    ipc: host
+    ports:
+      - "8081:8000"
+    volumes:
+      - /raid/eviacava/.cache:/home/eviacava/.cache
+      - /raid/eviacava/.local:/home/eviacava/.local
+    tmpfs:
+      - /tmp:size=10G,exec
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN}
+      - CUDA_VISIBLE_DEVICES=0
+      - VLLM_WORKER_MULTIPROC_METHOD=fork
+      - TRITON_CACHE_DIR=/home/eviacava/.cache/triton
+    command: >
+      --model Qwen/Qwen3-Reranker-8B
+      --host 0.0.0.0
+      --port 8000
+      --trust-remote-code
+      --max-model-len 8192
+      --tensor-parallel-size 1
+      --gpu-memory-utilization 0.20
+      --hf-overrides '{"architectures": ["Qwen3ForSequenceClassification"], "classifier_from_token": ["no", "yes"], "is_original_qwen3_reranker": true}'
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['4']
+              capabilities: [gpu]
+    networks:
+      - rag-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # ===========================================================================
+  # 3. EMBEDDINGS (GPU 5 - comparte con vLLM al 10%)
+  # ===========================================================================
+  embed:
+    build:
+      context: ./docker/vllm
+    image: vllm-custom-enzo
+    container_name: rag-embed
+    restart: unless-stopped
+    ipc: host
+    ports:
+      - "8082:8000"
+    volumes:
+      - /raid/eviacava/.cache:/home/eviacava/.cache
+      - /raid/eviacava/.local:/home/eviacava/.local
+    tmpfs:
+      - /tmp:size=10G,exec
+    environment:
+      - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN}
+      - CUDA_VISIBLE_DEVICES=0
+      - VLLM_WORKER_MULTIPROC_METHOD=fork
+      - TRITON_CACHE_DIR=/home/eviacava/.cache/triton
+    command: >
+      --model Qwen/Qwen3-Embedding-8B
+      --host 0.0.0.0
+      --port 8000
+      --runner pooling
+      --trust-remote-code
+      --max-model-len 8192
+      --tensor-parallel-size 1
+      --gpu-memory-utilization 0.20
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['5']
+              capabilities: [gpu]
+    networks:
+      - rag-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # ===========================================================================
+  # 4. BASE DE DATOS VECTORIAL
+  # ===========================================================================
+  qdrant:
+    build:
+      context: ./docker/qdrant
+    image: qdrant-custom-enzo
+    container_name: rag-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - ./qdrant_data:/qdrant/storage
+    tmpfs:
+      - /tmp:size=5G
+    environment:
+      - QDRANT__SERVICE__GRPC_PORT=6334
+    networks:
+      - rag-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # ===========================================================================
+  # 5. APP PYTHON
+  # ===========================================================================
+  rag-dev:
+    build: .
+    image: python-rag-dev
+    container_name: rag-python-dev
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    volumes:
+      - .:/home/eviacava/phd/llamaindex-rag
+      - /raid/eviacava/.cache/python:/home/eviacava/.cache
+    tmpfs:
+      - /tmp:size=5G
+    environment:
+      - PYTHONUNBUFFERED=1
+      - VLLM_MAIN_URL=http://vllm:8080/v1
+      - RERANKER_URL=http://reranker:8000/v1
+      - EMBED_URL=http://embed:8000/v1
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - QDRANT_COLLECTION=rag-llamaindex
+      - FASTEMBED_CACHE_PATH=/home/eviacava/.cache/fastembed
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload
+    depends_on:
+      - qdrant
+      - vllm
+      - reranker
+      - embed
+    networks:
+      - rag-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+networks:
+  rag-net:
+    driver: bridge

@@ -1,0 +1,9 @@
+## Query
+{question}
+
+## Pre-filtered Chunk
+
+### Chunk ID: {chunk_id}
+{chunk_content}
+
+Analyze this chunk and extract the most relevant evidence spans that answer the query. Return your response as JSON following the format in your instructions.

@@ -1,6 +1,45 @@
+# Environment files
 .env
+.env.local
+
+# Python
 .venv/
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+.Python
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# Results and cache
 results/
+llama_index/
+
+# Temporary files
+*.tmp
+*.backup
+*.bak
+*~
+.cache/
+
+# Data directories
+qdrant_data/
+
+# Docker volumes
+docker/*/data/
+
+# Logs
+*.log
+logs/
+
+# IDE
+.vscode/
+.idea/
 .claude/
+
+# OS
+.DS_Store
+Thumbs.db
