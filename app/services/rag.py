@@ -104,6 +104,12 @@ Please synthesize a comprehensive answer from these chunks:"""
             ),
             timeout=120.0
         )
+        # Extra params for LLM calls (e.g. {"think": false} for Ollama, {"chat_template_kwargs": ...} for vLLM)
+        self._llm_extra_params = settings.llm_extra_params or {"chat_template_kwargs": {"enable_thinking": False}}
+        # HTTP headers for LLM calls (e.g. API key for external endpoints)
+        self._llm_headers: dict[str, str] = {}
+        if settings.llm_api_key:
+            self._llm_headers["Authorization"] = f"Bearer {settings.llm_api_key}"
 
     async def index_document(
         self, title: str, content: str, metadata: dict | None = None
@@ -581,6 +587,7 @@ Please synthesize a comprehensive answer from these chunks:"""
         # Usar vLLM con API compatible OpenAI
         response = await self._http_client.post(
             f"{self.settings.vllm_main_url}/chat/completions",
+            headers=self._llm_headers,
             json={
                 "model": self.settings.vllm_main_model,
                 "messages": [
@@ -589,7 +596,7 @@ Please synthesize a comprehensive answer from these chunks:"""
                 ],
                 "stream": False,
                 "max_tokens": 1024,
-                "chat_template_kwargs": {"enable_thinking": False},
+                **self._llm_extra_params,
             },
         )
         response.raise_for_status()
@@ -647,6 +654,7 @@ Answer:"""
         # Usar vLLM con API compatible OpenAI
         response = await self._http_client.post(
             f"{self.settings.vllm_main_url}/chat/completions",
+            headers=self._llm_headers,
             json={
                 "model": self.settings.vllm_main_model,
                 "messages": [
@@ -655,7 +663,7 @@ Answer:"""
                 ],
                 "stream": False,
                 "max_tokens": 1024,
-                "chat_template_kwargs": {"enable_thinking": False},
+                **self._llm_extra_params,
             },
         )
         response.raise_for_status()
@@ -694,6 +702,7 @@ Evaluate and respond with JSON only:"""
         # Usar vLLM con API compatible OpenAI
         response = await self._http_client.post(
             f"{self.settings.vllm_main_url}/chat/completions",
+            headers=self._llm_headers,
             json={
                 "model": self.settings.vllm_main_model,
                 "messages": [
@@ -702,7 +711,7 @@ Evaluate and respond with JSON only:"""
                 ],
                 "stream": False,
                 "max_tokens": 1024,
-                "chat_template_kwargs": {"enable_thinking": False},
+                **self._llm_extra_params,
             },
         )
         response.raise_for_status()
@@ -767,12 +776,13 @@ Evaluate and respond with JSON only:"""
             ],
             "stream": False,
             "max_tokens": max_tokens,
-            "chat_template_kwargs": {"enable_thinking": False},
+            **self._llm_extra_params,
         }
 
         try:
             response = await self._http_client.post(
                 f"{self.settings.vllm_main_url}/chat/completions",
+                headers=self._llm_headers,
                 json=llm_params,
             )
             response.raise_for_status()

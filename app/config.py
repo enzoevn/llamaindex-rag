@@ -33,6 +33,14 @@ class Settings(BaseSettings):
     qdrant_api_key: str | None = None
     qdrant_collection: str = "rag-llamaindex"
 
+    # --- LLM API Key (for external endpoints) ---
+    llm_api_key: str | None = None
+
+    # --- LLM Extra Parameters ---
+    # Extra params to include in every LLM chat/completions request body
+    # e.g., {"think": false} for Ollama/LiteLLM or {"chat_template_kwargs": {"enable_thinking": false}} for vLLM
+    llm_extra_params: dict | None = None
+
     # --- RAG Configuration ---
     chunk_size: int = 500
     chunk_overlap: int = 50
