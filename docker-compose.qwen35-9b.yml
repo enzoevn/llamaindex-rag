@@ -1,0 +1,11 @@
+services:
+  rag-dev:
+    environment:
+      - VLLM_MAIN_URL=https://inference.lukan.ai/v1
+      - VLLM_MAIN_MODEL=qwen3.5-180k
+      - LLM_API_KEY=sk-lukan
+      - LLM_EXTRA_PARAMS={"think": false}
+    depends_on:
+      - qdrant
+      - reranker
+      - embed
