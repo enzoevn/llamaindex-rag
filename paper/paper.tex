@@ -65,7 +65,7 @@ final=true
 
 % Runningtitle
 
-\markboth{\eightrm TBD} 
+\markboth{\eightrm PERFORMANCE ANALYSIS OF RAG PIPELINE CONFIGURATIONS}
 {\eightrm E. VIACAVA {\lowercase{\eightit{et al.}}}}
 
 \begin{strip}
@@ -77,7 +77,7 @@ final=true
 
 % Title
 
-\title{TBD}
+\title{Performance Analysis of RAG Pipeline Configurations: Quality, Latency, and Prompt Overhead}
 
 % Authors
 
@@ -97,10 +97,10 @@ final=true
 
 %\summary{%\todoipa{pensar si nos merece la pena un título más genérico, algo más de aplicación \todoev{Se modifica titulo} \todoipa{}} 
 \begin{abstract}
-    TBD
+Retrieval-Augmented Generation (RAG) systems enhance Large Language Models by grounding responses in external knowledge, yet the performance implications of different pipeline configurations remain insufficiently characterized. We present an empirical analysis of six progressively complex RAG configurations---from single-strategy retrieval to hybrid search with neural reranking, parallel per-chunk evaluation, and citation-aware synthesis---evaluated on 1,000 MS MARCO samples using the RAGAS framework. Our results show that each pipeline stage affects quality and latency differently: hybrid search improves context recall by 24\% over BM25 alone, reranking achieves the highest faithfulness (0.9421), and parallel evaluation yields the best context precision (0.7974) at the lowest latency (1,413ms). The addition of a synthesis stage with detailed instruction prompts provides the highest context recall (0.8942) but incurs a 7.9$\times$ latency penalty. Token-level analysis reveals that fixed instruction prompts (6,473 tokens) exceed variable content (1,520 tokens) by 4.3$\times$ in the synthesis configuration, identifying prompt overhead as the dominant latency factor. These findings provide practical guidelines for selecting RAG configurations based on application-specific quality and latency requirements.
 \end{abstract}
 
-\keywords{TBD}
+\keywords{Retrieval-Augmented Generation, performance evaluation, hybrid search, prompt engineering, latency analysis}
 
 \end{strip}
 \tenrm
@@ -118,7 +118,7 @@ Despite these computational concerns, most research efforts have focused primari
 
 For RAG systems to deliver practical value in real-world applications, they must simultaneously optimize multiple objectives: retrieval precision, generation accuracy, computational efficiency, and response speed. The generation stage of RAG primarily relies on LLM-based APIs, with costs driven by two key factors: the high price of API tokens and lengthy inference times, while the inherent complexity of retrieval and generation leads to high latency that restricts scalability in real-world deployments \cite{LI2025100417}. SPECULATIVE RAG offers one promising approach to address these efficiency concerns, demonstrating that parallel draft generation from document subsets can improve accuracy by up to 12.97\% while reducing latency by 50.83\% compared to conventional implementations \cite{wang2025speculativeragenhancingretrieval}. Nevertheless, this method still requires a verification phase across multiple candidate drafts and does not directly address context compression at the evidence level.
 
-In this work, we propose a parallel evidence extraction architecture that takes a fundamentally different approach to this problem. Instead of generating multiple answer candidates from document subsets, our method performs concurrent span extraction across all retrieved chunks, analyzing each independently to identify only the most relevant evidence fragments that directly address the user query. This strategy achieves compression ratios between 10x and 100x while maintaining citation-level traceability, enabling response times of 3-10 seconds compared to 15-30 seconds typical of iterative multi-agent systems. Our architecture integrates hybrid search combining BM25 lexical matching with dense vector retrieval, intelligent reranking, and unified synthesis, demonstrating that substantial latency reductions are achievable without compromising factual accuracy.
+In this work, we present an empirical performance analysis of how RAG pipeline configuration choices affect both response quality and end-to-end latency. We evaluate six progressively complex configurations---from lexical-only retrieval to hybrid search with neural reranking, parallel per-chunk evaluation, and citation-aware synthesis---on 1,000 MS MARCO samples using the RAGAS evaluation framework. Our analysis characterizes the quality-latency profile of each configuration across four RAGAS metrics (faithfulness, answer relevancy, context precision, context recall) and four latency percentiles, complemented by a token-level analysis of prompt overhead. Our findings provide practical guidelines for selecting RAG configurations based on application-specific requirements.
 
 \section{RELATED WORK}
 \label{sec:related}
@@ -139,7 +139,7 @@ MA-RAG proposes a multi-agent framework with planner, step definer, extractor, a
 
 SPECULATIVE RAG addresses the latency-accuracy trade-off by decomposing RAG tasks into drafting and verification steps. The framework employs a smaller, specialized LM to generate multiple RAG drafts in parallel, each derived from a distinct subset of retrieved documents, while a larger generalist LM performs a single verification pass to select the best answer based on confidence scores. This approach mitigates the ``lost-in-the-middle'' phenomenon by reducing input token counts per draft and providing diverse perspectives on the evidence. Experiments demonstrate accuracy gains up to 12.97\% while reducing latency by 50.83\% compared to conventional RAG systems on benchmarks including TriviaQA, MuSiQue, PopQA, PubHealth, and ARC-Challenge.
 
-Our proposed architecture shares the goal of parallel processing with SPECULATIVE RAG but differs in approach: rather than generating multiple answer drafts from document subsets, we perform parallel evidence span extraction across all retrieved chunks, followed by unified synthesis. This enables fine-grained citation tracking while maintaining the latency benefits of parallel processing.
+Our study includes a parallel evaluation configuration that shares the goal of concurrent processing with SPECULATIVE RAG. However, rather than comparing different parallelization strategies, our focus is on empirically quantifying the latency cost of each pipeline stage---including the previously understudied impact of instruction prompt size on end-to-end response time.
 
 \subsection{Multimodal RAG}
 
@@ -156,374 +156,188 @@ Cross-modal alignment remains a critical challenge in multimodal RAG. Text (sequ
 \end{figure*}
 
 %==============================================================================
-\section{PHM-RAG: Parallel Hybrid Multimodal Retrieval-Augmented Generation}
-\label{sec:phmrag}
+\section{SYSTEM ARCHITECTURE}
+\label{sec:architecture}
 %==============================================================================
 
-\subsection{Overview}
+To conduct our empirical analysis, we implemented a modular RAG system with configurable pipeline stages that can be independently enabled or disabled. This design allows controlled ablation experiments where each configuration represents a cumulative combination of components. The system is model-agnostic and supports both proprietary and open-source models. Although the full system supports multimodal content (PDFs, images, video, audio), our evaluation focuses on the text-only pipeline to isolate the impact of retrieval and generation strategies on latency and quality.
 
-We introduce \textbf{PHM-RAG} (Parallel Hybrid Multimodal RAG), a comprehensive RAG architecture designed for knowledge-intensive question answering over heterogeneous document collections. The system implements a six-stage pipeline that progressively refines document relevance while extracting fine-grained evidence for precise answer synthesis with verifiable citations.
+\subsection{Retrieval}
+\label{subsec:retrieval}
 
-The key concepts of our approach include:
+The system supports three retrieval strategies that can be used independently or combined:
 
-\begin{enumerate}
-    \item \textbf{Multimodal-Aware Indexing}: Generating embeddings from multimodal analysis outputs rather than raw text, enabling unified search across documents, images, videos, and audio with custom metadata injection.
-
-    \item \textbf{Hybrid Retrieval}: Combining lexical (BM25) and semantic (dense vector) search to maximize recall across different query types.
-
-    \item \textbf{Neural Reranking with Configurable Thresholds}: Employing a dedicated cross-encoder reranking model to filter and prioritize candidates on a normalized relevance scale.
-
-    \item \textbf{Parallel Multimodal Document Analysis}: Processing retrieved documents concurrently using vision-language models with bounded context (single page per task), maximizing visual detail capture while enabling horizontal scaling.
-
-    \item \textbf{MA-RAG Span Extraction}: Implementing the Multi-Agent RAG pattern for sentence-level evidence extraction, achieving 10-100x context compression.
-
-    \item \textbf{Citation-Aware Synthesis}: Generating responses with fine-grained, verifiable citations mapped to specific document spans.
-
-    \item \textbf{Model Agnosticism}: Designing a provider-independent architecture that supports open-source models running locally or accessed through APIs. The only requirement is that models used in the multimodal analysis stage must support image and/or PDF input.
-\end{enumerate}
-
-%------------------------------------------------------------------------------
-\subsection{Pipeline Architecture}
-\label{subsec:pipeline}
-%------------------------------------------------------------------------------
-
-Figure~\ref{fig:pipeline} illustrates the complete PHM-RAG pipeline. The architecture consists of six sequential stages, each implementing specific optimizations for retrieval quality and computational efficiency.
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[
-    node distance=1.2cm,
-    stage/.style={rectangle, rounded corners, draw=black, fill=#1!20, minimum width=4cm, minimum height=0.9cm, align=center, font=\small},
-    arrow/.style={->, thick, >=stealth},
-    label/.style={font=\footnotesize, align=left}
-]
-
-% Stages (using standard xcolor colors)
-\node[stage=blue] (query) {User Query};
-\node[stage=blue, below=of query] (hybrid) {\textbf{Stage 1:} Hybrid Search\\(BM25 + Vector)};
-\node[stage=green, below=of hybrid] (rerank) {\textbf{Stage 2:} Neural Reranking\\(Cross-Encoder)};
-\node[stage=orange, below=of rerank] (extract) {\textbf{Stage 3:} PDF/Image Extraction\\(Document Storage)};
-\node[stage=red, below=of extract] (parallel) {\textbf{Stage 4:} Parallel Multimodal Analysis\\(Vision-Language Models)};
-\node[stage=violet, below=of parallel] (synth) {\textbf{Stage 5:} Evidence Synthesis\\(LLM + Citations)};
-\node[stage=gray, below=of synth] (output) {\textbf{Stage 6:} Citation Conversion\\$[[source:span]] \rightarrow [[N]]$};
-
-% Arrows
-\draw[arrow] (query) -- (hybrid);
-\draw[arrow] (hybrid) -- node[right, label] {Candidates} (rerank);
-\draw[arrow] (rerank) -- node[right, label] {Top-$N$ chunks\\(score $\geq \theta$)} (extract);
-\draw[arrow] (extract) -- node[right, label] {PDF pages or images} (parallel);
-\draw[arrow] (parallel) -- node[right, label] {$N$ analyses + spans} (synth);
-\draw[arrow] (synth) -- node[right, label] {Raw citations} (output);
-
-% Output
-\node[below=0.5cm of output, font=\small\itshape] {Final Answer with $[[1]], [[2]], \ldots$ citations};
-
-\end{tikzpicture}
-\caption{PHM-RAG (Parallel Hybrid Multimodal RAG) Pipeline Architecture: Six-stage processing from query to cited answer.}
-\label{fig:pipeline}
-\end{figure}
-
-%------------------------------------------------------------------------------
-\subsection{Multimodal Indexing Strategy}
-\label{subsec:indexing}
-%------------------------------------------------------------------------------
-
-A fundamental design principle of PHM-RAG addresses a critical weakness in traditional RAG systems: \textbf{context retrieval quality}. Standard approaches index raw document text, limiting search effectiveness to lexical and semantic text matching. PHM-RAG introduces a multimodal-aware indexing strategy that significantly improves retrieval precision.
-
-\paragraph{Embeddings from Multimodal Analysis} Rather than indexing raw text, we generate embeddings from text extracted during multimodal analysis. This approach enables unified indexing across heterogeneous content types:
-
-\begin{itemize}
-    \item \textbf{Documents (PDF)}: Text extracted via vision-language models, capturing both textual content and descriptions of visual elements (charts, tables, diagrams)
-    \item \textbf{Images}: Descriptive text generated by vision models, enabling semantic search over visual content
-    \item \textbf{Videos}: Frame captures analyzed at configurable intervals, with extracted descriptions and temporal metadata
-    \item \textbf{Audio}: Transcribed text from speech-to-text models
-\end{itemize}
-
-\paragraph{Embedding Composition} Each chunk embedding is generated from the fusion of three components:
-
-\begin{equation}
-\mathbf{e}_{\text{chunk}} = \text{Embed}(\text{multimodal\_text} \oplus \text{metadata} \oplus \text{summary})
-\end{equation}
-
-where $\oplus$ denotes concatenation, and:
-\begin{itemize}
-    \item \textbf{multimodal\_text}: Text extracted by vision-language models from the original content (PDF page, image, video frame)
-    \item \textbf{metadata}: Domain-specific attributes (document type, authors, date, entity tags)
-    \item \textbf{summary}: A brief semantic summary of the chunk content
-\end{itemize}
-
-This composition enriches the embedding with contextual information, improving retrieval precision for domain-specific queries.
-
-\paragraph{Multimodal Query Execution} A key design principle is that \textbf{queries are executed against the original multimodal content, not just extracted text}. For documents:
-
-\begin{itemize}
-    \item The search phase uses text embeddings for candidate retrieval
-    \item The analysis phase sends the \textbf{actual PDF pages} to vision-language models
-    \item This preserves visual context: if a PDF contains embedded images, charts, or complex layouts, the model analyzes the complete visual information
-\end{itemize}
-
-This dual approach combines efficient text-based retrieval with rich multimodal analysis, ensuring no information is lost in the indexing process.
-
-\paragraph{Content-Type Specific Processing}
-
-\begin{table}[htbp]
-\centering
-\small
-\caption{Multimodal Content Processing Strategy}
-\label{tab:content-types}
-\begin{tabular}{|l|p{2.5cm}|p{2.5cm}|}
-\hline
-\textbf{Type} & \textbf{Indexing} & \textbf{Analysis} \\
-\hline
-PDF & Text + metadata & Full page (visual) \\
-Images & Vision description & Original image \\
-Videos & Frame descriptions & Key frames \\
-Audio & Transcribed text & Text only \\
-\hline
-\end{tabular}
-\end{table}
-
-%------------------------------------------------------------------------------
-\subsection{Stage 1: Hybrid Search}
-\label{subsec:hybrid}
-%------------------------------------------------------------------------------
-
-The retrieval stage employs a hybrid search strategy that combines two complementary approaches:
-
-\paragraph{Lexical Search (BM25)} We implement the Okapi BM25 algorithm for keyword-based matching, which excels at capturing exact term matches and handling domain-specific terminology. Given a query $q$ and document $d$, the BM25 score is computed as:
+\paragraph{Lexical Search (BM25)} The Okapi BM25 algorithm provides keyword-based matching, excelling at exact term matches and domain-specific terminology. Given a query $q$ and document $d$:
 
 \begin{equation}
 \text{BM25}(q, d) = \sum_{t \in q} \text{IDF}(t) \cdot \frac{f(t, d) \cdot (k_1 + 1)}{f(t, d) + k_1 \cdot B}
 \end{equation}
-where $f(t, d)$ is the term frequency, $|d|$ is the document length, $B = 1 - b + b \cdot \frac{|d|}{\text{avgdl}}$ is the length normalization factor, and $k_1$, $b$ are tunable parameters (we use $k_1 = 1.2$, $b = 0.75$).
+where $B = 1 - b + b \cdot \frac{|d|}{\text{avgdl}}$, with $k_1 = 1.2$ and $b = 0.75$.
 
-\paragraph{Semantic Search (Dense Vectors)} We encode queries and document chunks using a transformer-based embedding model, storing vectors in PostgreSQL with the pgvector extension. The architecture is model-agnostic, supporting both proprietary embedding models (e.g., OpenAI, Cohere) and open-source alternatives (e.g., BGE, E5, Sentence-Transformers). Semantic similarity is computed via cosine distance:
+\paragraph{Semantic Search (Dense Vectors)} Queries and document chunks are encoded using a transformer-based embedding model, with vectors stored in Qdrant. Similarity is computed via cosine distance:
 
 \begin{equation}
 \text{sim}(q, d) = \frac{\mathbf{e}_q \cdot \mathbf{e}_d}{||\mathbf{e}_q|| \cdot ||\mathbf{e}_d||}
 \end{equation}
 
-\paragraph{Candidate Retrieval} We retrieve candidates from both lexical and semantic search, deduplicating overlapping results. The combined candidate set is passed to the neural reranking stage for fine-grained relevance scoring.
+\paragraph{Hybrid Search} Both retrieval strategies are executed in parallel and results are merged using Reciprocal Rank Fusion (RRF), deduplicating overlapping candidates.
 
-%------------------------------------------------------------------------------
-\subsection{Stage 2: Neural Reranking}
+\subsection{Neural Reranking}
 \label{subsec:reranking}
-%------------------------------------------------------------------------------
 
-The reranking stage employs a dedicated cross-encoder model to compute fine-grained relevance scores. Unlike the initial retrieval, which processes queries and documents independently, the reranker jointly attends to query-document pairs, enabling more nuanced relevance assessment. The architecture supports any cross-encoder reranker, including proprietary APIs and open-source models such as BGE-Reranker, Cohere Rerank, or instruction-tuned models like Qwen3-Reranker.
-
-\paragraph{Score Normalization} The reranker outputs relevance scores on a 0-1 scale, which we normalize to 0-10 for human interpretability:
-
-\begin{equation}
-\text{score}_{\text{norm}} = \text{score}_{\text{raw}} \times 10
-\end{equation}
-
-\paragraph{Threshold-Based Filtering} We apply a configurable threshold $\theta$ (default: 5.0) to filter low-relevance candidates:
+A cross-encoder model computes fine-grained relevance scores by jointly attending to query-document pairs. Scores are normalized to a 0--10 scale, and a configurable threshold $\theta$ filters low-relevance candidates:
 
 \begin{equation}
 \mathcal{C}_{\text{filtered}} = \{c \in \mathcal{C} : \text{score}(c) \geq \theta\}
 \end{equation}
 
-\paragraph{Fallback Strategy} If reranking fails or returns empty results, the system falls back to the RRF ordering, selecting the top-$k$ candidates by fusion score, ensuring robustness.
+\subsection{LLM Generation Strategies}
+\label{subsec:generation}
 
-%------------------------------------------------------------------------------
-\subsection{Stage 3: Multimodal Resource Extraction}
-\label{subsec:extraction}
-%------------------------------------------------------------------------------
+The system implements three generation strategies, each with different prompt structures and LLM call patterns:
 
-For document collections containing visually-rich content (PDFs with charts, tables, diagrams), we extract the corresponding pages from the document storage layer for each reranked chunk.
-
-\paragraph{Format Detection} We dynamically select the output format based on the target vision-language model's capabilities:
-
-\begin{itemize}
-    \item[$\bullet$] \textbf{Native PDF support}: Models with direct PDF ingestion capabilities
-    \item[$\bullet$] \textbf{PNG conversion required}: Models requiring rasterized image input
-\end{itemize}
-
-The system automatically detects model capabilities and converts documents to the appropriate format, ensuring compatibility with both proprietary vision models and open-source multimodal LLMs (e.g., LLaVA, InternVL, Qwen-VL).
-
-\paragraph{Base64 Encoding} Extracted resources are encoded in base64 for transmission to vision-language models:
+\paragraph{Single-Call Generation} Used by BM25, Dense, Hybrid, and Rerank configurations. All retrieved chunks are concatenated into a single context and sent to the LLM with a minimal system prompt (60 tokens):
 
 \begin{equation}
-\text{payload}_i = \text{Base64}(\text{PDF}_i) \quad \forall i \in \{1, \ldots, N\}
+\hat{y} = G(\text{sys\_prompt}, q \oplus c_1 \oplus c_2 \oplus \ldots \oplus c_N)
 \end{equation}
 
-This stage only executes for multimodal pipelines; text-only pipelines skip directly to span extraction.
-
-%------------------------------------------------------------------------------
-\subsection{Stage 4: Parallel Multimodal Document Analysis}
-\label{subsec:parallel}
-%------------------------------------------------------------------------------
-
-The core innovation of PHM-RAG is the parallel document analysis stage, which processes each retrieved chunk independently using vision-language models. This design enables horizontal scaling and fault isolation.
-
-\paragraph{Bounded Context Principle} A critical architectural decision is limiting each parallel task to analyze \textbf{at most one page} of content. This bounded context approach addresses two fundamental challenges:
-
-\begin{enumerate}
-    \item \textbf{Computational Efficiency}: Vision-language models exhibit quadratic complexity with respect to image resolution and context length. By constraining each analysis to a single page, we achieve predictable latency and resource consumption, enabling reliable scaling.
-
-    \item \textbf{Enhanced Visual Detail Capture}: When processing a single page, the model dedicates its full attention capacity to that content. This results in significantly better extraction of fine-grained visual details---small text in charts, subtle patterns in diagrams, and nuanced table structures---compared to multi-page contexts where attention is diluted.
-\end{enumerate}
-
-The parallel architecture compensates for the per-task context limitation: while each task sees only one page, the system processes $N$ pages concurrently, maintaining comprehensive document coverage without sacrificing analysis depth.
-
-\paragraph{Parallel Task Spawning} We spawn $N$ concurrent analysis tasks, one per chunk. For each chunk $c_i$ with its corresponding PDF page $p_i$, we spawn an independent analysis task. All tasks execute concurrently, and results are collected once all complete, preserving the original chunk ordering.
-
-\paragraph{Prompt Structure} Each analysis task receives a structured prompt containing:
-
-\begin{enumerate}
-    \item \textbf{Textual context first}: Query, document metadata (title, authors, year), page number
-    \item \textbf{Visual content second}: Base64-encoded PDF page or PNG image
-\end{enumerate}
-
-This ``text-first'' approach provides the model with semantic grounding before visual analysis, improving extraction accuracy for domain-specific content.
-
-\paragraph{Structured Output} Each analysis returns a JSON object containing:
-
-\begin{itemize}
-    \item \texttt{extracted\_spans}: List of relevant text segments with relevance scores (0-10)
-    \item \texttt{topic\_coverage}: Binary mapping of topics to presence in the document
-    \item \texttt{partial\_information}: Facts found relevant to the query
-    \item \texttt{missing\_information}: Information gaps identified
-    \item \texttt{confidence}: Assessment level (high/medium/low)
-    \item \texttt{visual\_elements}: References to charts, tables, or figures
-\end{itemize}
-
-\paragraph{Graceful Degradation} The architecture supports configurable fallback models, enabling cost-optimized strategies where expensive models handle complex documents while lightweight models serve as fallbacks for robustness.
-
-%------------------------------------------------------------------------------
-\subsection{Stage 5: MA-RAG Span Extraction}
-\label{subsec:marag}
-%------------------------------------------------------------------------------
-
-Following the Multi-Agent RAG (MA-RAG) paradigm, we implement span-level evidence extraction to address the ``lost-in-the-middle'' phenomenon in long-context LLMs.
-
-\paragraph{Problem Statement} Standard RAG systems pass entire chunks (typically 500-1000 tokens) to the synthesis LLM, leading to:
-
-\begin{enumerate}
-    \item \textbf{Attention dilution}: Key information buried in irrelevant context
-    \item \textbf{Coarse citations}: Citations reference entire chunks, not specific evidence
-    \item \textbf{Cost inefficiency}: Excessive token usage in synthesis
-\end{enumerate}
-
-\paragraph{Span Extraction} Our extraction agent identifies the 1-5 most relevant sentences per chunk:
+\paragraph{Parallel Per-Chunk Evaluation} Used by the Parallel configuration. Each of the $N$ retrieved chunks is evaluated independently in a concurrent LLM call with a 170-token evaluation prompt. The best-scored answer is selected:
 
 \begin{equation}
-\text{spans}_i = \textsc{Extract}(q, c_i) = \{(s_j, r_j)\}_{j=1}^{k_i}
+\hat{y} = \arg\max_{i} \text{score}(G_i(\text{eval\_prompt}, q, c_i))
 \end{equation}
 
-where $s_j$ is a text span and $r_j \in [0, 10]$ is its relevance score.
+This bounded-context design ensures per-task latency remains constant regardless of the total number of retrieved documents.
 
-\paragraph{Compression Ratio} Typical compression ratios range from 10x to 100x:
+\paragraph{Parallel Scoring + Synthesis} Used by the Parallel-Synthesis configuration. First, $N$ concurrent LLM calls score each chunk and extract relevant spans. Then, a single synthesis LLM call combines all extracted evidence with a detailed instruction prompt (6,473 tokens) that specifies citation formatting rules, verbatim extraction requirements, and visual element handling:
 
 \begin{equation}
-\text{Compression} = \frac{|\text{chunk}|}{|\text{spans}|} \approx 10\text{--}100\times
+\hat{y} = G_{\text{synth}}(\text{synth\_prompt}, q, \text{spans}_1, \ldots, \text{spans}_N)
 \end{equation}
 
-For example, a 500-word chunk might yield 2-3 sentences totaling 50 words, achieving 10x compression.
+%==============================================================================
+\section{EXPERIMENTAL EVALUATION}
+\label{sec:experiments}
+%==============================================================================
 
-\paragraph{Benefits}
-\begin{itemize}
-    \item \textbf{Improved attention}: Shorter contexts concentrate model attention on key evidence
-    \item \textbf{Precise citations}: Citations map to specific sentences, not entire chunks
-    \item \textbf{Cost reduction}: 10x fewer tokens in synthesis $\Rightarrow$ 10x cost savings
-    \item \textbf{Faster responses}: Smaller contexts generate faster (2-3x speedup)
-\end{itemize}
+To assess the latency and quality impact of each pipeline component, we designed an ablation study that progressively adds stages to the retrieval pipeline. Figure~\ref{fig:pipeline-comparison} illustrates the six configurations evaluated, each representing a cumulative combination of stages from the full pipeline.
 
-%------------------------------------------------------------------------------
-\subsection{Stage 6: Citation-Aware Synthesis}
-\label{subsec:synthesis}
-%------------------------------------------------------------------------------
+\begin{figure*}[htbp]
+\centering
+\begin{tikzpicture}[
+    x=1.8cm, y=-1.4cm,
+    block/.style={rectangle, rounded corners=3pt, draw=black, minimum height=0.7cm, align=center, font=\footnotesize},
+    stageB/.style={block, fill=blue!20},
+    stageD/.style={block, fill=cyan!20},
+    stageH/.style={block, fill=teal!20},
+    stageR/.style={block, fill=green!20},
+    stageP/.style={block, fill=orange!20},
+    stageS/.style={block, fill=red!20},
+    methodlabel/.style={font=\small\bfseries, anchor=east},
+    arrow/.style={->, thick, >=stealth},
+]
 
-The synthesis stage combines all extracted evidence into a coherent answer with inline citations.
+% Row 1: BM25
+\node[methodlabel] at (0.2, 1) {BM25};
+\node[stageB, minimum width=1.4cm] (bm25r) at (1, 1) {BM25};
+\draw[arrow] (bm25r) -- ++(1.2,0) node[stageP, minimum width=2.2cm, anchor=west] (bm25g) {LLM (1 call)};
 
-\paragraph{Synthesis Prompt} The synthesizer receives:
+% Row 2: Dense
+\node[methodlabel] at (0.2, 2) {Dense};
+\node[stageD, minimum width=1.4cm] (denser) at (1, 2) {Dense};
+\draw[arrow] (denser) -- ++(1.2,0) node[stageP, minimum width=2.2cm, anchor=west] (denseg) {LLM (1 call)};
+
+% Row 3: Hybrid
+\node[methodlabel] at (0.2, 3) {Hybrid};
+\node[stageH, minimum width=1.4cm] (hybr) at (1, 3) {BM25+Dense};
+\draw[arrow] (hybr) -- ++(1.2,0) node[stageP, minimum width=2.2cm, anchor=west] (hybg) {LLM (1 call)};
+
+% Row 4: Rerank
+\node[methodlabel] at (0.2, 4) {Rerank};
+\node[stageH, minimum width=1.4cm] (rer) at (1, 4) {BM25+Dense};
+\draw[arrow] (rer) -- ++(0.5,0) node[stageR, minimum width=1.2cm, anchor=west] (rerank) {Rerank};
+\draw[arrow] (rerank) -- ++(0.7,0) node[stageP, minimum width=2.2cm, anchor=west] (reg) {LLM (1 call)};
+
+% Row 5: Parallel
+\node[methodlabel] at (0.2, 5) {Parallel};
+\node[stageH, minimum width=1.4cm] (parr) at (1, 5) {BM25+Dense};
+\draw[arrow] (parr) -- ++(0.5,0) node[stageR, minimum width=1.2cm, anchor=west] (parrerank) {Rerank};
+\draw[arrow] (parrerank) -- ++(0.7,0) node[stageP, minimum width=2.2cm, anchor=west] (parg) {$\parallel$ LLM ($N$ calls)};
+
+% Row 6: Parallel-Synthesis
+\node[methodlabel] at (0.2, 6) {Par-Synth};
+\node[stageH, minimum width=1.4cm] (psr) at (1, 6) {BM25+Dense};
+\draw[arrow] (psr) -- ++(0.5,0) node[stageR, minimum width=1.2cm, anchor=west] (psrerank) {Rerank};
+\draw[arrow] (psrerank) -- ++(0.7,0) node[stageP, minimum width=1.4cm, anchor=west] (pspar) {$\parallel$ Score};
+\draw[arrow] (pspar) -- ++(0.4,0) node[stageS, minimum width=1.6cm, anchor=west] (pssynth) {Synthesis};
+
+\end{tikzpicture}
+\caption{Pipeline configurations evaluated. Each row represents a retrieval method with its processing stages. $\parallel$ denotes concurrent execution of $N$ independent LLM calls. Configurations progressively add stages: retrieval $\rightarrow$ reranking $\rightarrow$ parallel evaluation $\rightarrow$ synthesis.}
+\label{fig:pipeline-comparison}
+\end{figure*}
+
+\subsection{Experimental Configurations}
+\label{subsec:configurations}
+
+The six configurations isolate the contribution of each pipeline component:
 
 \begin{enumerate}
-    \item Original user query
-    \item Extracted spans with source metadata
-    \item Topic coverage summary across all documents
-    \item Instructions for citation format
+    \item \textbf{BM25}: Lexical-only retrieval (BM25) $\rightarrow$ LLM generation. Baseline using keyword matching.
+    \item \textbf{Dense}: Semantic-only retrieval (dense vectors) $\rightarrow$ LLM generation. Baseline using embedding similarity.
+    \item \textbf{Hybrid}: BM25 + dense vector search with Reciprocal Rank Fusion (RRF) $\rightarrow$ LLM generation. Tests the benefit of combining retrieval strategies.
+    \item \textbf{Rerank}: Hybrid search $\rightarrow$ cross-encoder reranking $\rightarrow$ LLM generation. Adds neural relevance filtering.
+    \item \textbf{Parallel}: Hybrid search $\rightarrow$ reranking $\rightarrow$ parallel per-chunk LLM evaluation ($N$ concurrent calls) $\rightarrow$ best-scored answer. Tests bounded-context parallel processing.
+    \item \textbf{Parallel-Synthesis}: Hybrid search $\rightarrow$ reranking $\rightarrow$ parallel per-chunk LLM scoring ($N$ concurrent calls) $\rightarrow$ LLM synthesis with citation-aware prompt. Full pipeline with all stages enabled.
 \end{enumerate}
 
-\paragraph{Citation Format} The LLM generates citations in the format \texttt{[[source:span]]}, where:
+All configurations use the same LLM for generation. The first four configurations (BM25, Dense, Hybrid, Rerank) concatenate all retrieved chunks into a single LLM call with a minimal 60-token system prompt. The Parallel configuration replaces this with $N$ concurrent calls, each processing a single chunk with a 170-token evaluation prompt. Parallel-Synthesis adds a final synthesis call using a 6,473-token instruction prompt (v2 profile) that includes verbatim extraction rules, citation formatting policies, and visual element handling.
+
+\subsection{Dataset and Setup}
+\label{subsec:dataset}
+
+\paragraph{Dataset} MS MARCO (Microsoft Machine Reading Comprehension) v2.1 is a widely-used benchmark containing real user queries from Bing with web document passages and human-annotated answers. Each configuration was evaluated on the same 1,000 samples to ensure comparability.
+
+\paragraph{Infrastructure} All experiments were conducted on an NVIDIA DGX H200 system (8$\times$ NVIDIA H200 SXM, 141\,GB HBM3e per GPU) using exclusively open-source models. Table~\ref{tab:config} summarizes the configuration. The system was deployed using Docker containers with the following components:
+
 \begin{itemize}
-    \item \texttt{source}: Index of the source document (0-indexed)
-    \item \texttt{span}: Index of the span within that document (0-indexed)
+    \item \textbf{LLM}: Qwen3.5-397B-A17B (FP8 quantized), served via vLLM with tensor parallelism across 8 GPUs and prefix caching enabled
+    \item \textbf{Embedding model}: Qwen3-Embedding-8B, served via vLLM on a dedicated GPU, producing 4,096-dimensional dense vectors
+    \item \textbf{Reranker}: Qwen3-Reranker-8B, served via vLLM on a dedicated GPU
+    \item \textbf{Vector database}: Qdrant, storing dense vectors (4,096d), sparse BM25 vectors, and ColBERT multi-vectors (96d) per chunk
+    \item \textbf{Application}: FastAPI service orchestrating the pipeline, with LlamaIndex for document chunking (500 tokens, 50 overlap)
 \end{itemize}
-
-\paragraph{Citation Conversion} Post-synthesis, we convert internal citations to sequential format for user presentation:
-
-\begin{equation}
-[[0:2]], [[1:0]], [[0:3]] \rightarrow [[1]], [[2]], [[3]]
-\end{equation}
-
-Each citation is mapped to a \texttt{CitationMapEntry} containing:
-\begin{itemize}
-    \item Citation number (1-indexed)
-    \item Source document metadata (title, authors, page)
-    \item Span text for preview
-\end{itemize}
-
-%------------------------------------------------------------------------------
-\subsection{Architectural Decisions}
-\label{subsec:decisions}
-%------------------------------------------------------------------------------
-
-\paragraph{Why Parallel Processing?} Processing chunks sequentially would create a bottleneck proportional to the number of chunks. Parallel processing enables:
-\begin{itemize}
-    \item \textbf{Linear scaling}: Processing time remains constant regardless of chunk count
-    \item \textbf{Fault isolation}: A failed analysis doesn't block others
-    \item \textbf{Throughput optimization}: Maximizes concurrent document analysis
-\end{itemize}
-
-\paragraph{Why Text Before Image?} Providing textual context (query, metadata) before the visual content:
-\begin{itemize}
-    \item Grounds the model in the information need
-    \item Guides visual attention to relevant regions
-    \item Reduces hallucination on domain-specific content
-\end{itemize}
-
-%------------------------------------------------------------------------------
-\subsection{Experimental Evaluation}
-\label{subsec:evaluation}
-%------------------------------------------------------------------------------
-
-We evaluated PHM-RAG using the MS MARCO benchmark dataset and the RAGAS evaluation framework to measure retrieval and generation quality.
-
-\paragraph{Dataset and Configuration}
 
 \begin{table}[htbp]
 \centering
 \small
 \caption{Experimental Configuration}
 \label{tab:config}
-\begin{tabular}{|l|l|}
+\begin{tabular}{|l|p{3.4cm}|}
 \hline
 \textbf{Parameter} & \textbf{Value} \\
 \hline
-Dataset & MS MARCO v2.1 (Validation) \\
-Samples evaluated & 1000 \\
-Top-$k$ retrieved chunks & 5 \\
-Reranking threshold ($\theta$) & 0 \\
-Embedding model & text-embedding-3-small \\
-LLM & GPT-4o-mini \\
+Dataset & MS MARCO v2.1 (Valid.) \\
+Samples & 1,000 \\
+Top-$k$ chunks & 5 \\
+Rerank threshold ($\theta$) & 0 \\
+LLM & Qwen3.5-397B-A17B-FP8 \\
+Embedding & Qwen3-Embed-8B (4,096d) \\
+Reranker & Qwen3-Reranker-8B \\
+Vector DB & Qdrant \\
+Serving & vLLM (OpenAI API) \\
+LLM temperature & default \\
+RAGAS eval. temp. & 0 \\
 \hline
 \end{tabular}
 \end{table}
 
-MS MARCO (Microsoft Machine Reading Comprehension) is a widely-used benchmark containing real user queries from Bing with web document passages and human-annotated answers. We evaluated six retrieval configurations to isolate the contribution of each pipeline component:
+\paragraph{Experiment Execution} Each configuration was evaluated sequentially on the same 1,000 samples. For every query, the system recorded the generated response, the retrieved contexts, and per-stage latency metrics. All responses were then assessed using the RAGAS framework with the same Qwen LLM as evaluator to ensure consistent scoring across configurations.
 
-\begin{enumerate}
-    \item \textbf{BM25}: Lexical-only retrieval using the Okapi BM25 algorithm
-    \item \textbf{Dense}: Semantic-only retrieval using dense vector embeddings
-    \item \textbf{Hybrid}: Combined BM25 + dense vector search with Reciprocal Rank Fusion (RRF)
-    \item \textbf{Rerank}: Hybrid search followed by cross-encoder neural reranking
-    \item \textbf{Parallel}: Reranked results with parallel evidence span extraction (PHM-RAG without synthesis)
-    \item \textbf{Parallel-Synthesis}: Full PHM-RAG pipeline with parallel extraction and unified citation-aware synthesis
-\end{enumerate}
+\subsection{Evaluation Metrics}
+\label{subsec:metrics}
 
-\paragraph{Evaluation Metrics} We employed RAGAS (Retrieval Augmented Generation Assessment), a standard evaluation framework providing four key metrics:
+We employed RAGAS (Retrieval Augmented Generation Assessment), a standard evaluation framework providing four key metrics:
 
 \begin{itemize}
     \item \textbf{Faithfulness}: Measures whether response claims can be inferred from retrieved context
@@ -532,11 +346,19 @@ MS MARCO (Microsoft Machine Reading Comprehension) is a widely-used benchmark co
     \item \textbf{Context Recall}: Whether context contains all information needed for the reference answer
 \end{itemize}
 
-\paragraph{Quality Results}
+Additionally, we measured end-to-end latency (average, P50, P95, P99) and performed prompt token analysis to quantify the relationship between prompt size and response time.
+
+%==============================================================================
+\section{RESULTS AND DISCUSSION}
+\label{sec:results}
+%==============================================================================
+
+\subsection{Quality Results}
+\label{subsec:quality-results}
 
 \begin{table*}[htbp]
 \centering
-\caption{Quality Metrics Comparison on MS MARCO (1000 samples)}
+\caption{Quality Metrics Comparison on MS MARCO (1,000 samples)}
 \label{tab:quality-results}
 \begin{tabular}{|l|c|c|c|c|}
 \hline
@@ -552,11 +374,16 @@ Parallel-Synthesis  & 0.8934 & 0.4755 & 0.7791 & \textbf{0.8942} \\
 \end{tabular}
 \end{table*}
 
-\paragraph{Latency Results}
+Faithfulness remains consistently high across all configurations ($>$0.89), confirming that all retrieval strategies effectively ground LLM responses in factual context. Context precision shows the largest variation: BM25 achieves only 0.5454 while Parallel reaches 0.7974---a 46\% relative improvement---demonstrating the cumulative benefit of hybrid search, reranking, and span-level filtering. Context recall benefits most from combining retrieval strategies, with Hybrid search (0.8915) improving 24\% over BM25 alone (0.7165).
+
+Answer relevancy scores are moderate across all configurations (0.44--0.49). Analysis of low-scoring cases revealed two factors: (1) overly verbose responses that dilute relevancy metrics, and (2) ambiguous or malformed queries in the MS MARCO dataset.
+
+\subsection{Latency Results}
+\label{subsec:latency-results}
 
 \begin{table*}[htbp]
 \centering
-\caption{Latency Metrics Comparison on MS MARCO (1000 samples)}
+\caption{Latency Metrics Comparison on MS MARCO (1,000 samples)}
 \label{tab:latency-results}
 \begin{tabular}{|l|c|c|c|c|}
 \hline
@@ -572,38 +399,86 @@ Parallel-Synthesis  & 11,123 & 11,031 & 15,246 & 17,884 \\
 \end{tabular}
 \end{table*}
 
-%------------------------------------------------------------------------------
-\subsection{Results Discussion}
-\label{subsec:results}
-%------------------------------------------------------------------------------
+Latency varies by an order of magnitude across configurations. To understand the contribution of each pipeline stage, Table~\ref{tab:stage-latency} presents the average per-stage latency breakdown for the four configurations with stage-level instrumentation.
 
-\paragraph{Quality Analysis}
+\begin{table*}[htbp]
+\centering
+\caption{Average Per-Stage Latency Breakdown (ms). Dashes indicate stages not present in a configuration. Hybrid and Rerank lack stage-level instrumentation.}
+\label{tab:stage-latency}
+\begin{tabular}{|l|c|c|c|c|c|c|}
+\hline
+\textbf{Method} & \textbf{Embedding} & \textbf{Search} & \textbf{Rerank} & \textbf{Generation} & \textbf{Synthesis} & \textbf{Total} \\
+\hline
+BM25       & ---  & 35   & ---  & 2,595 & ---   & 2,630  \\
+Dense      & 81   & 25   & ---  & 2,680 & ---   & 2,786  \\
+Parallel   & 20   & 10   & 31   & 1,351 & ---   & 1,413  \\
+Par-Synth  & 36   & 13   & 82   & 8,518 & 2,475 & 11,123 \\
+\hline
+\end{tabular}
+\end{table*}
 
-\textbf{Faithfulness} remains consistently high across all configurations ($>$0.89), with reranking achieving the best score (0.9421). This indicates that all retrieval strategies effectively ground LLM responses in factual context, minimizing hallucinations. The slight decrease in the parallel-synthesis configuration (0.8934) is attributable to the additional synthesis step, where the LLM may introduce minor inferential claims beyond the extracted spans.
+The stage breakdown reveals that LLM inference dominates end-to-end latency in all configurations, accounting for over 95\% of total time. Retrieval stages (embedding, search, reranking) contribute less than 150ms combined. In the Parallel configuration, concurrent per-chunk evaluation (1,351ms) is faster than the single-call generation of BM25 and Dense ($\sim$2,600ms), as each call processes a smaller context. For Parallel-Synthesis, the parallel evaluation stage (8,518ms) is the primary bottleneck---driven by the large v2 scoring prompt---followed by the synthesis call (2,475ms).
 
-\textbf{Context Precision} shows the most significant variation across methods. BM25 achieves only 0.5454, while the parallel configuration reaches 0.7974---a 46\% relative improvement. This demonstrates the cumulative benefit of the pipeline stages: hybrid search improves over individual retrieval methods, reranking further refines relevance, and parallel span extraction achieves the highest precision by filtering evidence at the sentence level.
+\subsection{Prompt Token Analysis}
+\label{subsec:token-analysis}
 
-\textbf{Context Recall} benefits substantially from combining retrieval strategies. BM25 alone achieves 0.7165, while hybrid search reaches 0.8915---a 24\% relative improvement. The parallel-synthesis configuration achieves the highest recall (0.8942), confirming that the full pipeline captures the most comprehensive evidence coverage.
+To quantify the relationship between prompt size and latency, we measured the exact token count of each prompt component using the \texttt{cl100k\_base} tokenizer. Table~\ref{tab:prompt-tokens} reports both the fixed instruction tokens (system prompt + user template, identical for every query) and the estimated total input tokens per query, assuming an average chunk size of 300 tokens, a query length of 20 tokens, and $N=5$ retrieved chunks.
 
-\textbf{Answer Relevancy} scores are moderate across all configurations (0.44--0.49). The hybrid configuration achieves the best score (0.4875). Analysis of low-scoring cases revealed two primary factors: (1) overly verbose responses that dilute relevancy metrics, and (2) ambiguous or malformed queries in the MS MARCO dataset.
+\begin{table*}[htbp]
+\centering
+\caption{Prompt Token Analysis ($N{=}5$, chunk ${\approx}300$ tokens, query ${\approx}20$ tokens)}
+\label{tab:prompt-tokens}
+\begin{tabular}{|l|c|c|c|c|}
+\hline
+\textbf{Method} & \textbf{LLM Calls} & \textbf{Instruction Tokens} & \textbf{Tokens/Call} & \textbf{Total Tokens} \\
+\hline
+BM25 / Dense    & 1 & 60          & 1,580       & 1,580  \\
+Hybrid          & 1 & 60          & 1,580       & 1,580  \\
+Rerank          & 1 & 60          & 1,580       & 1,580  \\
+Parallel        & 5 & 170         & 490         & 2,450  \\
+Par-Synth       & 6 & 3,717 + 2,756 & 4,037 + 4,276 & 24,461 \\
+\hline
+\end{tabular}
+\end{table*}
 
-\paragraph{Latency Analysis}
+The v2 prompt profile used in our experiments introduces 3,717 tokens in the scoring prompt (system prompt with verbatim extraction rules, table handling, element ID extraction, plus user template) and 2,756 tokens in the synthesis prompt (system prompt with citation policy and visual element rules, plus user template). Together, the fixed instruction overhead of the v2 profile (6,473 tokens) exceeds the total variable content (chunks + query $\approx$ 1,520 tokens) by a factor of 4.3$\times$. This inversion---where instructions dominate over data---is the primary driver of the parallel-synthesis latency.
 
-The parallel evidence extraction configuration achieves the lowest latency at 1,413ms average---a 3.5$\times$ speedup over hybrid search and 3.0$\times$ over reranking. This result validates the bounded-context parallel processing design: by analyzing each chunk independently, the system avoids the sequential bottleneck inherent in multi-pass architectures.
+\subsection{Discussion}
+\label{subsec:discussion}
 
-The full parallel-synthesis pipeline (11,123ms) incurs the highest latency due to the additional synthesis LLM call that processes all extracted evidence. However, this remains competitive with iterative RAG approaches reported in the literature, which typically exhibit 15--30 second response times for comparable quality levels.
+\paragraph{Performance Profile of Pipeline Stages}
 
-Notably, BM25 and dense retrieval exhibit similar latencies (2,630ms and 2,786ms respectively), while hybrid search doubles the cost (5,000ms) due to executing both retrieval strategies. The reranking stage adds moderate overhead (4,302ms total), reflecting the computational cost of the cross-encoder model.
+Our results reveal that each pipeline stage contributes differently to quality and latency. Retrieval strategy selection primarily affects context recall and precision, reranking improves faithfulness, parallel evaluation optimizes precision with reduced latency, and synthesis maximizes recall at significant latency cost. Understanding these per-stage trade-offs enables informed configuration selection for production deployments.
 
-\paragraph{Failure Case Analysis} Examination of low-performing cases identified three categories:
+\paragraph{The Prompt Size--Latency Relationship}
+
+The most striking result is the 7.9$\times$ latency gap between Parallel (1,413ms) and Parallel-Synthesis (11,123ms). Both share identical retrieval, reranking, and parallel evaluation stages. The sole difference is the synthesis step, whose cost is directly explained by the token analysis in Table~\ref{tab:prompt-tokens}: the v2 profile processes 24,461 total input tokens across 6 LLM calls, compared to only 2,450 tokens across 5 calls for the Parallel configuration---a 10$\times$ token overhead.
+
+Critically, as shown in Table~\ref{tab:prompt-tokens}, the fixed instruction overhead in the v2 profile (6,473 tokens: 3,717 for scoring instructions + 2,756 for synthesis citation rules) exceeds the variable content (chunks + query $\approx$ 1,520 tokens) by a factor of 4.3$\times$. This means \textbf{the system spends more tokens on instructions than on actual data}. Transformer inference complexity scales quadratically with input length \cite{vaswani2023attentionneed}, so this instruction-dominated prompt structure directly translates to disproportionate latency. In production scenarios where system prompts grow with additional instructions (e.g., tone guidelines, safety constraints, domain rules), this effect compounds further.
+
+\paragraph{Cumulative Latency of Pipeline Stages}
+
+Table~\ref{tab:latency-results} reveals the incremental cost of each pipeline component. BM25 and Dense retrieval exhibit comparable latencies ($\sim$2,700ms), as both involve a single search operation followed by an LLM generation call. Hybrid search nearly doubles this cost (5,000ms) because it executes both retrieval strategies before fusion. Reranking adds a cross-encoder inference pass but paradoxically shows lower total latency than Hybrid alone (4,302ms vs.\ 5,000ms), suggesting that filtering low-relevance candidates reduces downstream LLM processing time.
+
+The Parallel configuration achieves the lowest latency (1,413ms) by replacing the single monolithic LLM call with $N$ concurrent lightweight scoring calls, each processing only one chunk ($\sim$500 tokens). This bounded-context design ensures that per-task latency remains constant regardless of the total number of retrieved documents, enabling horizontal scaling.
+
+\paragraph{Latency--Quality Trade-off}
+
+Despite the 7.9$\times$ latency penalty, Parallel-Synthesis provides only marginal quality improvements over Parallel: +0.05 in context recall (0.8942 vs.\ 0.8417) and comparable context precision (0.7791 vs.\ 0.7974). Meanwhile, faithfulness \emph{decreases} from 0.9295 to 0.8934, as the synthesis LLM may introduce inferential claims beyond the extracted spans. This suggests that the synthesis step offers diminishing returns relative to its latency cost.
+
+For production systems requiring sub-2-second responses, the Parallel configuration offers the optimal trade-off: it achieves the highest context precision (0.7974), competitive faithfulness (0.9295), and a P99 latency of only 2,514ms. The Rerank configuration provides a middle ground at 4,302ms average with the highest faithfulness (0.9421).
+
+\paragraph{Implications for Production Deployment}
+
+These results suggest three deployment strategies based on latency requirements:
 
 \begin{enumerate}
-    \item \textbf{Temporal queries}: Questions requiring current information (e.g., ``current weather in X'') where static document corpora cannot provide answers
-    \item \textbf{Malformed queries}: Grammatically incorrect or ambiguous questions that impede semantic matching
-    \item \textbf{Coverage gaps}: Topics absent from the indexed corpus, resulting in zero recall
+    \item \textbf{Low-latency ($<$2s)}: Use the Parallel configuration with bounded-context scoring. Suitable for interactive applications, chatbots, and real-time search.
+    \item \textbf{Balanced ($<$5s)}: Use Hybrid or Rerank configurations. Appropriate for knowledge management systems where higher faithfulness justifies moderate latency.
+    \item \textbf{High-quality ($<$15s)}: Use Parallel-Synthesis for applications where comprehensive, cited answers justify longer response times (e.g., research assistants, document analysis).
 \end{enumerate}
 
-These failure modes are inherent to static RAG systems and suggest the value of hybrid approaches incorporating real-time data sources for temporal queries.
+Critically, \textbf{prompt engineering directly impacts latency}. Production systems should minimize system prompt size, avoid redundant instructions, and consider whether synthesis-stage prompts can be compressed without quality loss. Our results show that the fixed instruction overhead alone (6,473 tokens of scoring and citation formatting rules) contributes substantially to the 11-second response time.
 
 
 
