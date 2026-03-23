@@ -14,8 +14,7 @@ __pycache__/
 .ipynb_checkpoints/
 *.ipynb_checkpoints
 
-# Results and cache
-results/
+# Cache
 llama_index/
 
 # Temporary files
